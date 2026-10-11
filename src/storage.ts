@@ -1,4 +1,4 @@
-import { ACTIVE_VIEW_KEY, BACKUP_NOTICE_KEY, CATEGORY_MIGRATION_MAP, DAY_BOUNDARY_OPTIONS, DEFAULT_CATEGORIES, DEFAULT_DATA, DEFAULT_SETTINGS, FOLD_STATE_KEY, KINDS, STORAGE_KEY } from "./constants.js";
+import { ACTIVE_VIEW_KEY, BACKUP_NOTICE_KEY, CATEGORY_MIGRATION_MAP, DAY_BOUNDARY_OPTIONS, DEFAULT_CATEGORIES, DEFAULT_DATA, DEFAULT_SETTINGS, FOLD_STATE_KEY, HINTS_DISMISSED_KEY, KINDS, STORAGE_KEY } from "./constants.js";
 import { dateKeyFromDate } from "./dateUtils.js";
 import type { AppData, Completion, FoldState, Item, Kind, RepeatType, Settings, StockEntry, Tab, Weekday } from "./types.js";
 
@@ -215,5 +215,15 @@ export function loadFoldState(): { openCategories: Set<string>; openGroups: Set<
     };
   } catch {
     return { openCategories: new Set(), openGroups: new Set() };
+  }
+}
+
+// 初回だけ見せる説明のうち、閉じたもの。キー無し（初回起動）＝まだ何も閉じていない
+export function loadDismissedHints(): Set<string> {
+  try {
+    const raw = localStorage.getItem(HINTS_DISMISSED_KEY);
+    return new Set(raw ? stringList(JSON.parse(raw)) ?? [] : []);
+  } catch {
+    return new Set();
   }
 }

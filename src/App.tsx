@@ -1,12 +1,13 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { ACTIVE_VIEW_KEY, BACKUP_NOTICE_KEY, FOLD_STATE_KEY, NEW_CATEGORY_VALUE, NEW_GROUP_VALUE, NO_GROUP_VALUE, STORAGE_KEY, WEEKDAY_LABELS } from "./constants";
+import { ACTIVE_VIEW_KEY, BACKUP_NOTICE_KEY, HINTS_DISMISSED_KEY, NEW_CATEGORY_VALUE, NEW_GROUP_VALUE, NO_GROUP_VALUE, STORAGE_KEY, WEEKDAY_LABELS } from "./constants";
 import { addDaysKey, dateKeyFromDate, diffDays, formatDateWithWeekday, formatShortDate, genId, isDeepNightHour, nowLocalStamp, periodOf, type PeriodKind } from "./dateUtils";
 import { aiMarkdownFileName, buildAiPeriodMarkdown, buildMarkdownExport, downloadTextFile } from "./exporters";
 import { buildStatCategories, doneDateOf, inventoryDates, isDeletedItem, isInventoryItem, isLiveItem, isRepeatStockItem, isSingleStockItem, itemStatusLabel, latestCompletionAmong, recentCompletionsOf } from "./itemLogic";
+import { Icon, type IconName } from "./Icon";
 import { convertOldBackup } from "./legacyImport";
 import { RecordButton } from "./RecordButton";
-import { loadActiveView, loadData, loadFoldState, normalizeAppData } from "./storage";
-import type { AppData, Completion, DatePickTarget, EnrichTarget, FoldState, ImportPreview, InventoryEntry, Item, ItemDraft, NightConfirmTarget, RepeatType, SettingsStockFilter, StockEntry, Tab, Weekday } from "./types";
+import { loadActiveView, loadData, loadDismissedHints, normalizeAppData } from "./storage";
+import type { AppData, Completion, DatePickTarget, EnrichTarget, ImportPreview, InventoryEntry, Item, ItemDraft, NightConfirmTarget, RepeatType, SettingsStockFilter, StockEntry, Tab, Weekday } from "./types";
 
 // ---------------------------------------------------------------------------
 // かぞえ帳：「いつから？いくつ？」に一瞬で答える行動台帳
@@ -20,7 +21,8 @@ import type { AppData, Completion, DatePickTarget, EnrichTarget, FoldState, Impo
 export default function App() {
   const [data, setData] = useState<AppData>(loadData);
   const [activeTab, setActiveTab] = useState<Tab>(loadActiveView);
-  const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  // 画面下に出すお知らせ。undoId があるときは「取り消す」を一緒に出す
+  const [message, setMessage] = useState<{ type: "success" | "error"; text: string; undoId?: string } | null>(null);
 
   // 記録直後の「メモ・数量を足せる」ダイアログ
   const [enrichTarget, setEnrichTarget] = useState<EnrichTarget | null>(null);
@@ -45,11 +47,11 @@ export default function App() {
   // 積んだもの（StockEntry）の取り下げ（＝記録を作らず積みから消す）
   const [withdrawTarget, setWithdrawTarget] = useState<{ entryId: string; label: string } | null>(null);
 
-  // 前回タブ：開いているカテゴリ・グループ（キー無し＝初回起動＝すべて閉じた状態。開閉はfold-stateへ保存する）
-  const [openCategories, setOpenCategories] = useState<Set<string>>(() => loadFoldState().openCategories);
-  const [openGroups, setOpenGroups] = useState<Set<string>>(() => loadFoldState().openGroups);
+  // 初回だけ見せる説明のうち、閉じたもの
+  const [dismissedHints, setDismissedHints] = useState<Set<string>>(loadDismissedHints);
+  // 項目を押すと出る「これまでの記録」
+  const [historyItemId, setHistoryItemId] = useState<string | null>(null);
 
-  // v2→v3移行の直後に一度だけ出すバックアップ推奨バナー
   const [backupNoticeVisible, setBackupNoticeVisible] = useState(() => localStorage.getItem(BACKUP_NOTICE_KEY) === "pending");
 
   // 設定タブ：項目フォーム
@@ -90,9 +92,19 @@ export default function App() {
   }, [activeTab]);
 
   useEffect(() => {
-    const payload: FoldState = { openCategories: Array.from(openCategories), openGroups: Array.from(openGroups) };
-    localStorage.setItem(FOLD_STATE_KEY, JSON.stringify(payload));
-  }, [openCategories, openGroups]);
+    localStorage.setItem(HINTS_DISMISSED_KEY, JSON.stringify(Array.from(dismissedHints)));
+  }, [dismissedHints]);
+
+  // お知らせは少し待って自動で消す（取り消しができるものとエラーは長めに出す）
+  useEffect(() => {
+    if (!message) return;
+    const timer = window.setTimeout(() => setMessage(null), message.undoId || message.type === "error" ? 7000 : 3200);
+    return () => window.clearTimeout(timer);
+  }, [message]);
+
+  function dismissHint(key: string) {
+    setDismissedHints((current) => new Set(current).add(key));
+  }
 
   // 2026-09-20：日付境界（生活日付）の丸めを廃止し、暦日（0時〜24時で区切る実際のカレンダー日）にそろえた
   const todayLife = dateKeyFromDate(new Date());
@@ -251,10 +263,13 @@ export default function App() {
       count: null,
     };
     setData((current) => ({ ...current, completions: [completion, ...current.completions] }));
-    setMessage(null);
     // 繰り返し在庫はワンタップ完了（長押し→日付選択でも同じ）。対象日が固有名と単位を兼ねるため、
-    // 記録直後ダイアログを開かない。取り消しは在庫タブの前回行に一本化する（v3.2）
-    if (isRepeatStockItem(item)) return;
+    // 記録直後ダイアログを開かない。押し間違いは、直後のお知らせの「取り消す」で戻せる
+    if (isRepeatStockItem(item)) {
+      setMessage({ type: "success", text: `${item.title} ${formatShortDate(targetDate)}ぶんを楽しんだ`, undoId: completion.id });
+      return;
+    }
+    setMessage(null);
     // ここに到達するのは前回日型のみ（単発在庫は consumeStockEntry を通る）
     setEnrichTarget({ completionId: completion.id, title: item.title, dateLabel: formatDateWithWeekday(doneDate ?? targetDate) });
     setEnrichNote("");
@@ -581,32 +596,6 @@ export default function App() {
     setBackupNoticeVisible(false);
   }
 
-  // 前回タブ：カテゴリ見出しの開閉切り替え
-  function toggleCategoryOpen(category: string) {
-    setOpenCategories((current) => {
-      const next = new Set(current);
-      if (next.has(category)) {
-        next.delete(category);
-      } else {
-        next.add(category);
-      }
-      return next;
-    });
-  }
-
-  // 前回タブ：グループ見出しの開閉切り替え
-  function toggleGroupOpen(key: string) {
-    setOpenGroups((current) => {
-      const next = new Set(current);
-      if (next.has(key)) {
-        next.delete(key);
-      } else {
-        next.add(key);
-      }
-      return next;
-    });
-  }
-
   function deleteItem(itemId: string) {
     // ソフト削除：deletedAt を入れるだけで、項目も未消化の残件（積み・対象日）も消さない。
     // 以後は新しい対象日を増やさず、残件は在庫タブで完了まで出る（残件0で自然に消える）。完了ログと集計も残る
@@ -624,12 +613,12 @@ export default function App() {
   function exportJson() {
     const payload = { app: "kazoe-cho", exportedAt: nowLocalStamp(), ...data };
     downloadTextFile(`kazoe-cho-backup-${todayLife}.json`, JSON.stringify(payload, null, 2), "application/json");
-    setMessage({ type: "success", text: "JSONをエクスポートしました" });
+    setMessage({ type: "success", text: "バックアップを保存しました" });
   }
 
   function exportMarkdown() {
     downloadTextFile(`kazoe-cho-export-${todayLife}.md`, buildMarkdownExport(data, todayLife), "text/markdown");
-    setMessage({ type: "success", text: "Markdownをエクスポートしました" });
+    setMessage({ type: "success", text: "テキストで書き出しました" });
   }
 
   // 設定タブ：AI用Markdown（週・月）。集計タブと同じ期間計算・週開始曜日設定に従い、明細つきで書き出す
@@ -643,7 +632,7 @@ export default function App() {
       groupsOrder: data.settings.groups,
     });
     downloadTextFile(aiMarkdownFileName(aiPeriod), text, "text/markdown");
-    setMessage({ type: "success", text: "AI用Markdownをエクスポートしました" });
+    setMessage({ type: "success", text: "AIに渡す用に書き出しました" });
   }
 
   function handleImportFile(file: File) {
@@ -703,7 +692,7 @@ export default function App() {
           ],
         });
       } catch {
-        setMessage({ type: "error", text: "JSONの読み込みに失敗しました" });
+        setMessage({ type: "error", text: "バックアップを読み込めませんでした" });
       }
     };
     reader.readAsText(file);
@@ -734,7 +723,7 @@ export default function App() {
       };
     });
     setImportPreview(null);
-    setMessage({ type: "success", text: "追加インポートが完了しました" });
+    setMessage({ type: "success", text: "バックアップから追加しました" });
   }
 
   // ----------------------------- 集計 -----------------------------
@@ -763,54 +752,50 @@ export default function App() {
 
   // ----------------------------- 描画 -----------------------------
 
-  const tabLabels: { key: Tab; label: string }[] = [
-    { key: "home", label: "在庫" },
-    { key: "last", label: "前回" },
-    { key: "stats", label: "集計" },
-    { key: "settings", label: "設定" },
+  const tabLabels: { key: Tab; label: string; title: string; icon: IconName }[] = [
+    { key: "home", label: "在庫", title: "在庫", icon: "layers" },
+    { key: "last", label: "前回", title: "前回いつ？", icon: "history" },
+    { key: "stats", label: "集計", title: "集計", icon: "chart" },
+    { key: "settings", label: "設定", title: "設定", icon: "settings" },
   ];
+  const currentTab = tabLabels.find((tab) => tab.key === activeTab) ?? tabLabels[0];
+
+  // 項目を押すと出る「これまでの記録」。過去の記録の取り消しはここから行う
+  const historyItem = historyItemId ? data.items.find((item) => item.id === historyItemId) ?? null : null;
+  const historyList = historyItem ? recentCompletionsOf(data.completions, historyItem.id, 30) : [];
 
   return (
     <div className="app-shell">
-      <header className="app-header">
-        <div>
-          <p className="eyebrow">いつから？いくつ？の行動台帳</p>
-          <h1>かぞえ帳</h1>
-        </div>
+      <header className="app-bar">
+        <h1 className="app-bar-title">{currentTab.title}</h1>
+        <span className="spacer" />
+        {activeTab === "home" && inventoryTotal > 0 && <span className="count">いま{inventoryTotal}個</span>}
       </header>
 
-      {message && (
-        <div className={`message ${message.type}`}>
-          <span>{message.text}</span>
-          <button type="button" onClick={() => setMessage(null)}>閉じる</button>
-        </div>
-      )}
-
-      {backupNoticeVisible && (
-        <div className="notice-banner">
-          <p>データをv3形式に更新しました。念のためJSONエクスポートで控えを取っておくのがおすすめです（更新前のデータはこの端末内に退避済み）</p>
-          <div className="button-row">
-            <button type="button" className="primary-button" onClick={() => { exportJson(); dismissBackupNotice(); }}>JSONエクスポート</button>
-            <button type="button" onClick={dismissBackupNotice}>あとで</button>
+      <main className="screen-body" key={activeTab}>
+        {backupNoticeVisible && (
+          <div className="notice-banner">
+            <p>データの形を新しくしました。念のためバックアップを保存しておくのがおすすめです（更新前のデータはこの端末の中に残してあります）</p>
+            <div className="button-row">
+              <button type="button" className="primary-button" onClick={() => { exportJson(); dismissBackupNotice(); }}>バックアップを保存</button>
+              <button type="button" onClick={dismissBackupNotice}>あとで</button>
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      <main className="view-stack">
         {activeTab === "home" && (
           <>
-            <section className="section inventory-lead">
-              <h2>楽しみの在庫</h2>
-              <p className="small-note">
-                全体{inventoryTotal}個 / 継続{recurringInventoryTotal}回ぶん / 予定{scheduledInventoryTotal}件
-              </p>
-            </section>
             {inventoryGroups.length === 0 && (
-              <section className="section">
-                <p className="empty-text">在庫型の項目がまだありません。設定タブで「在庫にする」項目（毎週・毎月・単発在庫）をつくると、ここに在庫が積まれていきます。</p>
-              </section>
+              <div className="empty-state">
+                <p>在庫にする項目がまだありません。</p>
+                <p className="small-note">「在庫にする」項目（毎週・毎月・手で積む）をつくると、ここにたまっていきます。</p>
+                <button type="button" className="primary-button" onClick={() => { setActiveTab("settings"); setItemsSectionOpen(true); }}>項目をつくる</button>
+              </div>
             )}
-            {/* グループ1つ＝カード1枚（v3.1）。在庫がある項目を上、在庫0はカード内の「在庫なし」に畳む */}
+            {inventoryTotal > 0 && (
+              <p className="summary-line">継続 {recurringInventoryTotal}回ぶん・予定 {scheduledInventoryTotal}件</p>
+            )}
+            {/* グループ1つ＝カード1枚。在庫がある項目を上、在庫0はカード内の「在庫なし」に畳む */}
             {inventoryGroups.map((group) => {
               // 在庫がある分だけ数える。0の側は「在庫なし」の畳みが伝えるのでチップに出さない
               const countParts: string[] = [];
@@ -819,115 +804,122 @@ export default function App() {
               const groupLabel = group.group ?? "（グループなし）";
               const zeroOpen = openZeroGroups.has(group.key);
               return (
-                <section key={group.key} className="section inventory-card">
-                  <div className="inventory-card-head">
-                    <h3>{groupLabel}</h3>
+                <section key={group.key} className="list-section">
+                  <div className="section-head">
+                    <h2 className="section-title">{groupLabel}</h2>
                     {countParts.length > 0 && <span className="count-chip">{countParts.join("・")}</span>}
                   </div>
-                  {/* グループ配下の最新1件。タップで取り消せる（誤タップの救済） */}
-                  {group.latest && (
-                    <button type="button" className="single-latest undo-latest" onClick={() => setUndoTargetId(group.latest!.id)}>
-                      前回：{formatShortDate(doneDateOf(group.latest))}（{group.latest.titleSnapshot}）
-                    </button>
-                  )}
-                  {group.stocked.length > 0 && <div className="card-divider" />}
-                  {group.stocked.map((entry) => {
-                    const status = itemStatusLabel(entry.item);
-                    const showSub = entry.item.title !== (group.group ?? "") || status !== null;
-                    return (
-                      <div key={entry.item.id} className="inv-item-block">
-                        {showSub && (
-                          <p className="inv-item-title">
-                            {entry.item.title}
-                            {status && <span className="status-badge">{status}</span>}
-                          </p>
-                        )}
-                        {entry.type === "repeat" ? (
-                          <div className="inventory-date-list">
-                            {entry.dates.map((date) => (
-                              <div key={date} className="inventory-date-row">
-                                <span>{formatDateWithWeekday(date)}ぶん</span>
-                                <RecordButton
-                                  label="楽しんだ"
-                                  className="enjoy-button"
-                                  onTap={() => tapRepeatStock(entry.item, date)}
-                                  onLongPress={() => openDatePick(entry.item, date)}
-                                />
-                              </div>
-                            ))}
+                  <div className="card list-rows">
+                    {group.stocked.map((entry) => {
+                      const status = itemStatusLabel(entry.item);
+                      if (entry.type === "repeat") {
+                        // 繰り返し在庫は古い対象日から順に消化するので、1行にまとめて「いちばん古い分」を楽しんだにする
+                        const oldest = entry.dates[0];
+                        return (
+                          <div key={entry.item.id} className="row">
+                            <button type="button" className="row-main" onClick={() => setHistoryItemId(entry.item.id)}>
+                              <span className="row-title">
+                                {entry.item.title}
+                                {status && <span className="status-badge">{status}</span>}
+                              </span>
+                              <span className="row-sub">
+                                {entry.dates.length === 1
+                                  ? `${formatDateWithWeekday(oldest)}ぶん`
+                                  : `${entry.dates.length}回ぶん・いちばん古いのは${formatDateWithWeekday(oldest)}`}
+                              </span>
+                            </button>
+                            <RecordButton
+                              label="楽しんだ"
+                              className="pill-btn enjoy"
+                              onTap={() => tapRepeatStock(entry.item, oldest)}
+                              onLongPress={() => openDatePick(entry.item, oldest)}
+                            />
                           </div>
-                        ) : (
-                          <>
-                            <div className="inventory-date-list">
-                              {entry.entries.map((stock) => (
-                                <div key={stock.id} className="inventory-date-row single-entry-row">
-                                  <span>{stock.label || "（名前なし）"}</span>
-                                  <div className="entry-actions">
-                                    <button
-                                      type="button"
-                                      className="withdraw-button"
-                                      onClick={() => setWithdrawTarget({ entryId: stock.id, label: stock.label || "（名前なし）" })}
-                                    >
-                                      取り下げる
-                                    </button>
-                                    <RecordButton
-                                      label="楽しんだ"
-                                      className="enjoy-button"
-                                      onTap={() => tapSingleStock(entry.item, stock)}
-                                      onLongPress={() => openDatePick(entry.item, null, stock)}
-                                    />
-                                  </div>
-                                </div>
-                              ))}
+                        );
+                      }
+                      // 単発在庫（手で積む）は、どれを楽しんだかを選ぶので1件ずつ並べる
+                      return (
+                        <div key={entry.item.id} className="stack-block">
+                          <button type="button" className="row-main stack-head" onClick={() => setHistoryItemId(entry.item.id)}>
+                            <span className="row-title">
+                              {entry.item.title}
+                              {status && <span className="status-badge">{status}</span>}
+                            </span>
+                            <span className="row-sub">積んでいるもの {entry.entries.length}件</span>
+                          </button>
+                          {entry.entries.map((stock) => (
+                            <div key={stock.id} className="row sub-row">
+                              <span className="row-label">{stock.label || "（名前なし）"}</span>
+                              <button
+                                type="button"
+                                className="ghost-btn"
+                                onClick={() => setWithdrawTarget({ entryId: stock.id, label: stock.label || "（名前なし）" })}
+                              >
+                                取り下げる
+                              </button>
+                              <RecordButton
+                                label="楽しんだ"
+                                className="pill-btn enjoy"
+                                onTap={() => tapSingleStock(entry.item, stock)}
+                                onLongPress={() => openDatePick(entry.item, null, stock)}
+                              />
                             </div>
-                            {/* 停止中・削除済みは新しく積めない（残件を消化するだけ） */}
-                            {isLiveItem(entry.item) && (
-                              <div className="stock-add-row">
-                                <input
-                                  value={stockDrafts[entry.item.id] ?? ""}
-                                  onChange={(event) => setStockDrafts((current) => ({ ...current, [entry.item.id]: event.target.value }))}
-                                  placeholder="例：国宝（積むものの名前）"
-                                />
-                                <button type="button" className="primary-button" onClick={() => addStockEntry(entry.item)}>積む</button>
-                              </div>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    );
-                  })}
-                  {/* 在庫0の項目はこのカードの中に畳む（展開時も1件1行の軽い表示） */}
-                  {group.zero.length > 0 && (
-                    <div className="zero-stock-section">
-                      <button type="button" className="zero-stock-chip" onClick={() => toggleZeroGroup(group.key)}>
-                        <span>在庫なし {group.zero.length}件</span>
-                        <span className="chip-caret">{zeroOpen ? "たたむ ▲" : "ひらく ▼"}</span>
-                      </button>
-                      {zeroOpen && (
-                        <div className="zero-stock-list">
-                          {group.zero.map((entry) =>
-                            entry.type === "repeat" ? (
-                              <div key={entry.item.id} className="zero-stock-row">
-                                <span className="zero-stock-title">{entry.item.title}</span>
-                                <span className="zero-stock-note">ぜんぶ楽しみ済み 🎉</span>
-                              </div>
-                            ) : (
-                              <div key={entry.item.id} className="zero-stock-row">
-                                <span className="zero-stock-title">{entry.item.title}</span>
-                                <div className="zero-stock-add">
-                                  <input
-                                    value={stockDrafts[entry.item.id] ?? ""}
-                                    onChange={(event) => setStockDrafts((current) => ({ ...current, [entry.item.id]: event.target.value }))}
-                                    placeholder="積むものの名前"
-                                  />
-                                  <button type="button" onClick={() => addStockEntry(entry.item)}>積む</button>
-                                </div>
-                              </div>
-                            ),
+                          ))}
+                          {/* 停止中・削除済みは新しく積めない（残件を消化するだけ） */}
+                          {isLiveItem(entry.item) && (
+                            <div className="add-row">
+                              <input
+                                aria-label={`${entry.item.title}に積むものの名前`}
+                                value={stockDrafts[entry.item.id] ?? ""}
+                                onChange={(event) => setStockDrafts((current) => ({ ...current, [entry.item.id]: event.target.value }))}
+                                placeholder="積むものの名前（例：国宝）"
+                              />
+                              <button type="button" className="pill-btn solid" onClick={() => addStockEntry(entry.item)}>積む</button>
+                            </div>
                           )}
                         </div>
+                      );
+                    })}
+                    {/* 在庫0の項目はこのカードの中に畳む（展開時も1件1行の軽い表示） */}
+                    {group.zero.length > 0 && (
+                      <button type="button" className="row fold-row" aria-expanded={zeroOpen} onClick={() => toggleZeroGroup(group.key)}>
+                        <span className="row-sub">在庫なし {group.zero.length}件</span>
+                        <span className={zeroOpen ? "fold-caret open" : "fold-caret"}>
+                          <Icon name="chevron-down" size={18} />
+                        </span>
+                      </button>
+                    )}
+                    {zeroOpen &&
+                      group.zero.map((entry) =>
+                        entry.type === "repeat" ? (
+                          <div key={entry.item.id} className="row">
+                            <button type="button" className="row-main" onClick={() => setHistoryItemId(entry.item.id)}>
+                              <span className="row-title quiet">{entry.item.title}</span>
+                              <span className="row-sub">ぜんぶ楽しみ済み</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <div key={entry.item.id} className="stack-block">
+                            <button type="button" className="row-main stack-head" onClick={() => setHistoryItemId(entry.item.id)}>
+                              <span className="row-title quiet">{entry.item.title}</span>
+                            </button>
+                            <div className="add-row">
+                              <input
+                                aria-label={`${entry.item.title}に積むものの名前`}
+                                value={stockDrafts[entry.item.id] ?? ""}
+                                onChange={(event) => setStockDrafts((current) => ({ ...current, [entry.item.id]: event.target.value }))}
+                                placeholder="積むものの名前"
+                              />
+                              <button type="button" className="pill-btn solid" onClick={() => addStockEntry(entry.item)}>積む</button>
+                            </div>
+                          </div>
+                        ),
                       )}
-                    </div>
+                  </div>
+                  {group.latest && (
+                    <p className="section-foot">
+                      前回：{formatShortDate(doneDateOf(group.latest))}（{group.latest.titleSnapshot}）
+                    </p>
                   )}
                 </section>
               );
@@ -937,154 +929,133 @@ export default function App() {
 
         {activeTab === "last" && (
           <>
-            <section className="section">
-              <h2>前回いつ？</h2>
-              <p className="small-note">事実だけを並べる棚。目標も達成率もありません。「やった」長押しで過去の日付でも記録できます</p>
-            </section>
-            {lastCategories.length === 0 && (
-              <section className="section">
-                <p className="empty-text">前回日型の項目がまだありません。設定タブで「在庫にしない」項目（洗濯・サウナ・記事執筆など）をつくると、ここに並びます。</p>
-              </section>
+            {!dismissedHints.has("last") && lastCategories.length > 0 && (
+              <div className="hint">
+                <p>事実だけを並べる棚です。目標も達成率もありません。「やった」を長押しすると過去の日付で記録でき、項目名を押すとこれまでの記録が見られます。</p>
+                <button type="button" className="icon-btn" aria-label="この説明を閉じる" title="この説明を閉じる" onClick={() => dismissHint("last")}>
+                  <Icon name="x" size={18} />
+                </button>
+              </div>
             )}
-            {/* カテゴリ＞グループ＞項目 の3階層。初回起動はすべて閉じ、以降の開閉状態はfold-stateに保存する（v3.4） */}
-            {lastCategories.map((categoryBlock) => {
-              // カテゴリの件数＝配下の全グループ＋カテゴリ直下（group=null）の項目総数
-              const categoryCount = categoryBlock.groups.reduce((sum, group) => sum + group.entries.length, 0);
-              const categoryOpen = openCategories.has(categoryBlock.category);
-              return (
-                <section key={categoryBlock.category} className="section">
-                  <button type="button" className="last-category-head" onClick={() => toggleCategoryOpen(categoryBlock.category)}>
-                    <span>{categoryBlock.category} {categoryCount}件</span>
-                    <span className="chip-caret">{categoryOpen ? "▲" : "▼"}</span>
-                  </button>
-                  {categoryOpen && (
-                    <div className="last-category-body">
-                      {categoryBlock.groups.map((groupBlock) => {
-                        const collapseKey = `${categoryBlock.category}|${groupBlock.group ?? ""}`;
-                        // グループ未設定（null）はカテゴリ直下の項目なので見出しを持たず、カテゴリが開けば常に表示する
-                        const groupOpen = groupBlock.group === null || openGroups.has(collapseKey);
+            {lastCategories.length === 0 && (
+              <div className="empty-state">
+                <p>「前回いつ？」を見る項目がまだありません。</p>
+                <p className="small-note">「在庫にしない」項目（洗濯・サウナ・記事執筆など）をつくると、ここに並びます。</p>
+                <button type="button" className="primary-button" onClick={() => { setActiveTab("settings"); setItemsSectionOpen(true); }}>項目をつくる</button>
+              </div>
+            )}
+            {/* カテゴリ＞グループ＞項目 の3階層。開閉はせず、上から下へスクロールして見る */}
+            {lastCategories.map((categoryBlock) => (
+              <section key={categoryBlock.category} className="list-section">
+                <h2 className="category-title">{categoryBlock.category}</h2>
+                {categoryBlock.groups.map((groupBlock) => (
+                  <div key={`${categoryBlock.category}|${groupBlock.group ?? ""}`} className="group-block">
+                    {/* グループ未設定（null）はカテゴリ直下の項目なので見出しを持たない */}
+                    {groupBlock.group !== null && <h3 className="section-title">{groupBlock.group}</h3>}
+                    <div className="card list-rows">
+                      {groupBlock.entries.map(({ item, recent }) => {
+                        const latest = recent[0] ?? null;
+                        const latestDoneDate = latest ? doneDateOf(latest) : null;
+                        const elapsed = latestDoneDate === null ? null : diffDays(latestDoneDate, todayLife);
                         return (
-                          <div key={collapseKey} className="last-group-block">
-                            {groupBlock.group !== null && (
-                              <button type="button" className="last-group-head" onClick={() => toggleGroupOpen(collapseKey)}>
-                                <span>{groupBlock.group} {groupBlock.entries.length}件</span>
-                                <span className="chip-caret">{groupOpen ? "▲" : "▼"}</span>
-                              </button>
-                            )}
-                            {groupOpen && (
-                              <div className={`last-list${groupBlock.group !== null ? " grouped" : ""}`}>
-                                {groupBlock.entries.map(({ item, recent }) => {
-                                  const latest = recent[0] ?? null;
-                                  const latestDoneDate = latest ? doneDateOf(latest) : null;
-                                  return (
-                                    <div key={item.id} className="last-row">
-                                      <div className="last-info">
-                                        <span className="last-title">{item.title}</span>
-                                        <span className="last-meta">
-                                          {latest && latestDoneDate ? (
-                                            <>
-                                              前回：
-                                              {/* 直近3回の各日付はタップで取り消せる（画面に出ている記録だけが対象・誤タップの救済） */}
-                                              <button type="button" className="undo-date-chip" onClick={() => setUndoTargetId(latest.id)}>
-                                                {formatShortDate(latestDoneDate)}
-                                                {latest.note ? `（${latest.note}）` : ""}・
-                                                {diffDays(latestDoneDate, todayLife) === 0 ? "今日" : `${diffDays(latestDoneDate, todayLife)}日前`}
-                                              </button>
-                                              {/* 2回前・3回前は補助情報として淡く小さく。主役は前回日と経過日数（確定仕様） */}
-                                              {recent.length > 1 && (
-                                                <span className="last-history">
-                                                  {" ／ "}
-                                                  {recent.slice(1).map((completion, index) => (
-                                                    <Fragment key={completion.id}>
-                                                      {index > 0 && "・"}
-                                                      <button type="button" className="undo-date-chip subtle" onClick={() => setUndoTargetId(completion.id)}>
-                                                        {formatShortDate(doneDateOf(completion))}
-                                                      </button>
-                                                    </Fragment>
-                                                  ))}
-                                                </span>
-                                              )}
-                                            </>
-                                          ) : (
-                                            "記録はこれから"
-                                          )}
-                                        </span>
-                                      </div>
-                                      <RecordButton
-                                        label="やった"
-                                        className="did-button"
-                                        onTap={() => tapLastItem(item)}
-                                        onLongPress={() => openDatePick(item, null)}
-                                      />
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            )}
+                          <div key={item.id} className="row">
+                            <button type="button" className="row-main" onClick={() => setHistoryItemId(item.id)}>
+                              <span className="row-title">{item.title}</span>
+                              <span className="row-sub">
+                                {latest && latestDoneDate ? (
+                                  <>
+                                    {formatDateWithWeekday(latestDoneDate)}
+                                    {latest.note ? `（${latest.note}）` : ""}
+                                    {/* 2回前・3回前は補助情報として淡く。主役は前回日と経過日数 */}
+                                    {recent.length > 1 && (
+                                      <span className="row-history">
+                                        {" ／ "}
+                                        {recent.slice(1).map((completion) => formatShortDate(doneDateOf(completion))).join("・")}
+                                      </span>
+                                    )}
+                                  </>
+                                ) : (
+                                  "記録はこれから"
+                                )}
+                              </span>
+                            </button>
+                            {elapsed !== null && <span className="elapsed">{elapsed === 0 ? "今日" : `${elapsed}日前`}</span>}
+                            <RecordButton
+                              label="やった"
+                              className="pill-btn did"
+                              onTap={() => tapLastItem(item)}
+                              onLongPress={() => openDatePick(item, null)}
+                            />
                           </div>
                         );
                       })}
                     </div>
-                  )}
-                </section>
-              );
-            })}
+                  </div>
+                ))}
+              </section>
+            ))}
           </>
         )}
 
         {activeTab === "stats" && (
           <>
-            <section className="section">
-              <h2>集計</h2>
-              <p className="small-note">充実してる度の見える化。採点ではありません（週は{WEEKDAY_LABELS[data.settings.weekStartDay]}曜始まり）</p>
-              <div className="stats-controls">
-                <div className="segmented">
-                  <button type="button" className={statsMode === "weekly" ? "active" : ""} onClick={() => { setStatsMode("weekly"); setStatsOffset(0); }}>週次</button>
-                  <button type="button" className={statsMode === "monthly" ? "active" : ""} onClick={() => { setStatsMode("monthly"); setStatsOffset(0); }}>月次</button>
-                </div>
-                <div className="period-nav">
-                  <button type="button" onClick={() => setStatsOffset((value) => value + 1)}>◀ 前</button>
-                  <span className="period-label">{statsPeriod.label}</span>
-                  <button type="button" disabled={statsOffset === 0} onClick={() => setStatsOffset((value) => Math.max(0, value - 1))}>次 ▶</button>
-                </div>
+            {!dismissedHints.has("stats") && (
+              <div className="hint">
+                <p>充実してる度を見えるようにする画面です。採点ではありません（週は{WEEKDAY_LABELS[data.settings.weekStartDay]}曜始まり）。</p>
+                <button type="button" className="icon-btn" aria-label="この説明を閉じる" title="この説明を閉じる" onClick={() => dismissHint("stats")}>
+                  <Icon name="x" size={18} />
+                </button>
               </div>
-              <p className="stats-total">合計 {statsTotalCount} 件・数量 {statsTotalQuantity}</p>
-            </section>
-            {statCategories.length === 0 && (
-              <section className="section">
-                <p className="empty-text">この期間の記録はまだありません。</p>
-              </section>
             )}
+            <div className="card pad">
+              <div className="segmented">
+                <button type="button" className={statsMode === "weekly" ? "active" : ""} onClick={() => { setStatsMode("weekly"); setStatsOffset(0); }}>週</button>
+                <button type="button" className={statsMode === "monthly" ? "active" : ""} onClick={() => { setStatsMode("monthly"); setStatsOffset(0); }}>月</button>
+              </div>
+              <div className="period-nav">
+                <button type="button" className="icon-btn" aria-label="前の期間" title="前の期間" onClick={() => setStatsOffset((value) => value + 1)}>
+                  <Icon name="chevron-left" />
+                </button>
+                <span className="period-label">{statsPeriod.label}</span>
+                <button type="button" className="icon-btn" aria-label="次の期間" title="次の期間" disabled={statsOffset === 0} onClick={() => setStatsOffset((value) => Math.max(0, value - 1))}>
+                  <Icon name="chevron-right" />
+                </button>
+              </div>
+              <p className="stats-total">合計 {statsTotalCount}件・数量 {statsTotalQuantity}</p>
+            </div>
+            {statCategories.length === 0 && <p className="empty-text center">この期間の記録はまだありません。</p>}
             {statCategories.map((category) => (
-              <section key={category.category} className="section">
-                <div className="stat-category-head">
-                  <h3 className="group-title">{category.category}</h3>
-                  <span className="stat-subtotal">{category.count}件・数量{category.quantity}</span>
+              <section key={category.category} className="list-section">
+                <div className="section-head">
+                  <h2 className="section-title">{category.category}</h2>
+                  <span className="count-chip">{category.count}件・数量{category.quantity}</span>
                 </div>
-                <table className="stat-table">
-                  <thead>
-                    <tr><th>項目</th><th>件数</th><th>数量</th></tr>
-                  </thead>
-                  <tbody>
-                    {/* グループは見出し行だけ。合計行は出さない（重みの違う行動を足した数に意味がないため） */}
-                    {category.groups.map((group) => (
-                      <Fragment key={group.group ?? "__direct__"}>
-                        {group.group !== null && (
-                          <tr className="stat-group-row">
-                            <td colSpan={3}>{group.group}</td>
-                          </tr>
-                        )}
-                        {group.rows.map((row) => (
-                          <tr key={`${group.group ?? ""}|${row.title}`} className={group.group !== null ? "stat-grouped-row" : undefined}>
-                            <td>{row.title}</td>
-                            <td className="num">{row.count}</td>
-                            <td className="num">{row.quantity}</td>
-                          </tr>
-                        ))}
-                      </Fragment>
-                    ))}
-                  </tbody>
-                </table>
+                <div className="card">
+                  <table className="stat-table">
+                    <thead>
+                      <tr><th>項目</th><th>件数</th><th>数量</th></tr>
+                    </thead>
+                    <tbody>
+                      {/* グループは見出し行だけ。合計行は出さない（重みの違う行動を足した数に意味がないため） */}
+                      {category.groups.map((group) => (
+                        <Fragment key={group.group ?? "__direct__"}>
+                          {group.group !== null && (
+                            <tr className="stat-group-row">
+                              <td colSpan={3}>{group.group}</td>
+                            </tr>
+                          )}
+                          {group.rows.map((row) => (
+                            <tr key={`${group.group ?? ""}|${row.title}`} className={group.group !== null ? "stat-grouped-row" : undefined}>
+                              <td>{row.title}</td>
+                              <td className="num">{row.count}</td>
+                              <td className="num">{row.quantity}</td>
+                            </tr>
+                          ))}
+                        </Fragment>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </section>
             ))}
           </>
@@ -1092,174 +1063,201 @@ export default function App() {
 
         {activeTab === "settings" && (
           <>
-            <section className="section">
-              <button type="button" className="settings-section-head" onClick={() => setItemsSectionOpen((value) => !value)}>
-                <h2>項目 {visibleItems.length}件</h2>
-                <span className="chip-caret">{itemsSectionOpen ? "▲" : "▼"}</span>
-              </button>
-              {itemsSectionOpen && (
-                <div className="settings-section-body">
-                  <button type="button" className="primary-button add-item-button" onClick={() => { setDraft(emptyDraft()); setEditingItemId(null); }}>
-                    ＋ 項目をつくる
-                  </button>
-                  <div className="item-filters">
-                    <label className="item-search-field">
-                      項目を検索
+            <section className="list-section">
+              <h2 className="section-title">項目とグループ</h2>
+              <div className="card fold">
+                <button type="button" className="fold-head" aria-expanded={itemsSectionOpen} onClick={() => setItemsSectionOpen((value) => !value)}>
+                  <span className="fold-title">項目</span>
+                  <span className="fold-status">{visibleItems.length}件</span>
+                  <span className={itemsSectionOpen ? "fold-caret open" : "fold-caret"}>
+                    <Icon name="chevron-down" size={18} />
+                  </span>
+                </button>
+                {itemsSectionOpen && (
+                  <div className="fold-body">
+                    <button type="button" className="primary-button add-item-button" onClick={() => { setDraft(emptyDraft()); setEditingItemId(null); }}>
+                      <Icon name="plus" size={18} />
+                      項目をつくる
+                    </button>
+                    <div className="item-filters">
+                      <label className="item-search-field">
+                        項目を検索
+                        <input
+                          type="search"
+                          value={itemSearch}
+                          onChange={(event) => setItemSearch(event.target.value)}
+                          placeholder="タイトル・カテゴリ・グループ"
+                        />
+                      </label>
+                      <div className="item-filter-grid">
+                        <label>
+                          カテゴリ
+                          <select value={itemCategoryFilter} onChange={(event) => setItemCategoryFilter(event.target.value)}>
+                            <option value="">すべて</option>
+                            {data.settings.categories.map((category) => <option key={category} value={category}>{category}</option>)}
+                          </select>
+                        </label>
+                        <label>
+                          グループ
+                          <select value={itemGroupFilter} onChange={(event) => setItemGroupFilter(event.target.value)}>
+                            <option value="">すべて</option>
+                            <option value={NO_GROUP_VALUE}>（なし）</option>
+                            {data.settings.groups.map((group) => <option key={group} value={group}>{group}</option>)}
+                          </select>
+                        </label>
+                        <label>
+                          在庫の種類
+                          <select value={itemStockFilter} onChange={(event) => setItemStockFilter(event.target.value as SettingsStockFilter)}>
+                            <option value="all">すべて</option>
+                            <option value="repeat">継続</option>
+                            <option value="single">単発</option>
+                            <option value="none">在庫にしない</option>
+                          </select>
+                        </label>
+                      </div>
+                      <p className="item-filter-count">{filteredSettingsItems.length} / {visibleItems.length}件</p>
+                    </div>
+                    <div className="list-rows inset">
+                      {filteredSettingsItems.map((item) => {
+                        const repeatLabel =
+                          item.repeatType === "weekly" && item.weekday !== null
+                            ? `毎週${WEEKDAY_LABELS[item.weekday]}`
+                            : item.repeatType === "monthly" && item.monthDay !== null
+                              ? `毎月${item.monthDay}日`
+                              : item.repeatType === "single"
+                                ? "手で積む"
+                                : "随時";
+                        return (
+                          <div key={item.id} className={`row item-row ${item.isActive ? "" : "inactive"}`}>
+                            <div className="row-main static">
+                              <span className="row-title">{item.title}</span>
+                              <span className="row-sub">
+                                {isSingleStockItem(item) ? "単発在庫" : isInventoryItem(item) ? "在庫" : "前回いつ？"}・{item.category}{item.group ? `＞${item.group}` : ""}・{repeatLabel}
+                                {item.isActive ? "" : "・停止中"}
+                              </span>
+                            </div>
+                            <button type="button" className="icon-btn" aria-label={`${item.title}を編集`} title="編集" onClick={() => { setDraft(draftFromItem(item)); setEditingItemId(item.id); }}>
+                              <Icon name="pencil" size={18} />
+                            </button>
+                            <button type="button" className="icon-btn danger" aria-label={`${item.title}を削除`} title="削除" onClick={() => setDeleteTargetId(item.id)}>
+                              <Icon name="trash" size={18} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                      {visibleItems.length === 0 && <p className="empty-text">項目はまだありません。</p>}
+                      {visibleItems.length > 0 && filteredSettingsItems.length === 0 && <p className="empty-text">条件に合う項目はありません。</p>}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="card fold">
+                <button type="button" className="fold-head" aria-expanded={groupsSectionOpen} onClick={() => setGroupsSectionOpen((value) => !value)}>
+                  <span className="fold-title">グループ</span>
+                  <span className="fold-status">{data.settings.groups.length}件</span>
+                  <span className={groupsSectionOpen ? "fold-caret open" : "fold-caret"}>
+                    <Icon name="chevron-down" size={18} />
+                  </span>
+                </button>
+                {groupsSectionOpen && (
+                  <div className="fold-body">
+                    <p className="small-note">カテゴリと項目のあいだの中分類です（アニメ、開発垢、家事…）。項目が入っているグループは削除できません（先に項目を移すか削除してください）。</p>
+                    <div className="add-row plain">
                       <input
-                        type="search"
-                        value={itemSearch}
-                        onChange={(event) => setItemSearch(event.target.value)}
-                        placeholder="タイトル・カテゴリ・グループ"
+                        aria-label="新しいグループの名前"
+                        value={newGroupName}
+                        onChange={(event) => setNewGroupName(event.target.value)}
+                        placeholder="例：アニメ、開発垢、家事"
                       />
-                    </label>
-                    <div className="item-filter-grid">
-                      <label>
-                        カテゴリ
-                        <select value={itemCategoryFilter} onChange={(event) => setItemCategoryFilter(event.target.value)}>
-                          <option value="">すべて</option>
-                          {data.settings.categories.map((category) => <option key={category} value={category}>{category}</option>)}
-                        </select>
-                      </label>
-                      <label>
-                        グループ
-                        <select value={itemGroupFilter} onChange={(event) => setItemGroupFilter(event.target.value)}>
-                          <option value="">すべて</option>
-                          <option value={NO_GROUP_VALUE}>（なし）</option>
-                          {data.settings.groups.map((group) => <option key={group} value={group}>{group}</option>)}
-                        </select>
-                      </label>
-                      <label>
-                        在庫種別
-                        <select value={itemStockFilter} onChange={(event) => setItemStockFilter(event.target.value as SettingsStockFilter)}>
-                          <option value="all">すべて</option>
-                          <option value="repeat">継続</option>
-                          <option value="single">単発</option>
-                          <option value="none">在庫にしない</option>
-                        </select>
-                      </label>
+                      <button type="button" className="pill-btn solid" onClick={addGroup}>追加</button>
                     </div>
-                    <p className="item-filter-count">{filteredSettingsItems.length} / {visibleItems.length}件</p>
-                  </div>
-                  <div className="item-list">
-                    {filteredSettingsItems.map((item) => {
-                      const repeatLabel =
-                        item.repeatType === "weekly" && item.weekday !== null
-                          ? `毎週${WEEKDAY_LABELS[item.weekday]}`
-                          : item.repeatType === "monthly" && item.monthDay !== null
-                            ? `毎月${item.monthDay}日`
-                            : item.repeatType === "single"
-                              ? "手で積む"
-                              : "随時";
-                      return (
-                        <div key={item.id} className={`item-row ${item.isActive ? "" : "inactive"}`}>
-                          <div className="item-row-info">
-                            <span className="item-row-title">{item.title}</span>
-                            <span className="item-row-meta">
-                              {isSingleStockItem(item) ? "単発在庫" : isInventoryItem(item) ? "在庫型" : "前回日型"}・{item.category}{item.group ? `＞${item.group}` : ""}・{repeatLabel}
-                              {item.isActive ? "" : "・停止中"}
-                            </span>
+                    <div className="list-rows inset">
+                      {data.settings.groups.map((group) => {
+                        const hasMembers = visibleItems.some((item) => item.group === group);
+                        return (
+                          <div key={group} className="row item-row">
+                            <div className="row-main static">
+                              <span className="row-title">{group}</span>
+                              {hasMembers && <span className="row-sub">項目が入っています</span>}
+                            </div>
+                            <button type="button" className="icon-btn danger" aria-label={`グループ「${group}」を削除`} title="削除" disabled={hasMembers} onClick={() => setDeleteGroupTarget(group)}>
+                              <Icon name="trash" size={18} />
+                            </button>
                           </div>
-                          <div className="item-row-actions">
-                            <button type="button" onClick={() => { setDraft(draftFromItem(item)); setEditingItemId(item.id); }}>編集</button>
-                            <button type="button" className="subtle-button" onClick={() => setDeleteTargetId(item.id)}>削除</button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                    {visibleItems.length === 0 && <p className="empty-text">項目はまだありません。</p>}
-                    {visibleItems.length > 0 && filteredSettingsItems.length === 0 && <p className="empty-text">条件に合う項目はありません。</p>}
-                  </div>
-                </div>
-              )}
-            </section>
-
-            <section className="section">
-              <button type="button" className="settings-section-head" onClick={() => setGroupsSectionOpen((value) => !value)}>
-                <h2>グループ {data.settings.groups.length}件</h2>
-                <span className="chip-caret">{groupsSectionOpen ? "▲" : "▼"}</span>
-              </button>
-              {groupsSectionOpen && (
-                <div className="settings-section-body">
-                  <p className="small-note">カテゴリと項目の間の中分類（アニメ、開発垢、家事…）。項目が0件のグループは在庫・前回タブに出ませんが、選択肢としてはここに残ります。項目が入っているグループは削除できません（先に項目を移すか削除してください）</p>
-                  <div className="group-add-row">
-                    <input
-                      value={newGroupName}
-                      onChange={(event) => setNewGroupName(event.target.value)}
-                      placeholder="例：アニメ、開発垢、家事"
-                    />
-                    <button type="button" className="primary-button" onClick={addGroup}>追加</button>
-                  </div>
-                  <div className="item-list">
-                    {data.settings.groups.map((group) => {
-                      const hasMembers = visibleItems.some((item) => item.group === group);
-                      return (
-                        <div key={group} className="item-row">
-                          <div className="item-row-info">
-                            <span className="item-row-title">{group}</span>
-                            {hasMembers && <span className="item-row-meta">項目が入っています</span>}
-                          </div>
-                          <div className="item-row-actions">
-                            <button type="button" className="subtle-button" disabled={hasMembers} onClick={() => setDeleteGroupTarget(group)}>削除</button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                    {data.settings.groups.length === 0 && <p className="empty-text">グループはまだありません。項目フォームからも追加できます。</p>}
-                  </div>
-                </div>
-              )}
-            </section>
-
-            <section className="section">
-              <h2>データ</h2>
-              <div className="data-actions">
-                <div className="data-action-block">
-                  <button type="button" onClick={exportJson}>JSONエクスポート</button>
-                  <p className="small-note">バックアップと端末間のデータ移動に使います</p>
-                </div>
-                <div className="data-action-block">
-                  <button type="button" onClick={() => importInputRef.current?.click()}>JSON追加インポート</button>
-                  <p className="small-note">かぞえ帳のバックアップと、旧ゆるたすくのバックアップ（自動変換）に対応。取り込む前に件数を確認できます</p>
-                  <input
-                    ref={importInputRef}
-                    type="file"
-                    accept="application/json,.json"
-                    style={{ display: "none" }}
-                    onChange={(event) => {
-                      const file = event.target.files?.[0];
-                      if (file) handleImportFile(file);
-                      event.target.value = "";
-                    }}
-                  />
-                </div>
-                <div className="data-action-block">
-                  <button type="button" onClick={exportMarkdown}>Markdownエクスポート</button>
-                  <p className="small-note">全期間の項目一覧・週次・月次の件数・完了ログ入り。バックアップ・閲覧用</p>
-                </div>
-                <div className="data-action-block">
-                  <strong>AI用Markdown（週・月）</strong>
-                  <p className="small-note">集計に加えて、記録を1件ずつ（日付・記録時刻・対象日・メモ付き）書き出します。AIに読ませる分析用です（週は{WEEKDAY_LABELS[data.settings.weekStartDay]}曜始まり）</p>
-                  <div className="stats-controls">
-                    <div className="segmented">
-                      <button type="button" className={aiKind === "week" ? "active" : ""} onClick={() => { setAiKind("week"); setAiOffset(0); }}>週</button>
-                      <button type="button" className={aiKind === "month" ? "active" : ""} onClick={() => { setAiKind("month"); setAiOffset(0); }}>月</button>
-                    </div>
-                    <div className="period-nav">
-                      <button type="button" onClick={() => setAiOffset((value) => value + 1)}>◀ 前</button>
-                      <span className="period-label">{aiPeriod.label}</span>
-                      <button type="button" disabled={aiOffset === 0} onClick={() => setAiOffset((value) => Math.max(0, value - 1))}>次 ▶</button>
+                        );
+                      })}
+                      {data.settings.groups.length === 0 && <p className="empty-text">グループはまだありません。項目をつくるときにも追加できます。</p>}
                     </div>
                   </div>
-                  <button type="button" className="primary-button" onClick={exportAiMarkdown}>この期間をAI用Markdownで書き出す</button>
-                </div>
+                )}
               </div>
             </section>
 
-            <section className="section">
-              <h2>時間の区切り</h2>
-              <div className="form-grid-2">
+            <section className="list-section">
+              <h2 className="section-title">バックアップ</h2>
+              <div className="card list-rows">
+                <button type="button" className="row-btn" onClick={exportJson}>
+                  <Icon name="download" />
+                  <span className="row-main static">
+                    <span className="row-title">バックアップを保存</span>
+                    <span className="row-sub">控えを取るときと、別の端末へ移すときに使います</span>
+                  </span>
+                </button>
+                <button type="button" className="row-btn" onClick={() => importInputRef.current?.click()}>
+                  <Icon name="upload" />
+                  <span className="row-main static">
+                    <span className="row-title">バックアップから追加</span>
+                    <span className="row-sub">追加する前に件数を確認できます。ゆるたすくのバックアップにも対応</span>
+                  </span>
+                </button>
+                <input
+                  ref={importInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  style={{ display: "none" }}
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    if (file) handleImportFile(file);
+                    event.target.value = "";
+                  }}
+                />
+                <button type="button" className="row-btn" onClick={exportMarkdown}>
+                  <Icon name="text" />
+                  <span className="row-main static">
+                    <span className="row-title">全記録をテキストで書き出す</span>
+                    <span className="row-sub">全期間の項目・週と月の件数・記録の一覧。読み返す用です</span>
+                  </span>
+                </button>
+              </div>
+            </section>
+
+            <section className="list-section">
+              <h2 className="section-title">AIに渡す書き出し</h2>
+              <div className="card pad">
+                <p className="small-note">選んだ週または月の集計に加えて、記録を1件ずつ（日付・記録時刻・対象日・メモ付き）書き出します（週は{WEEKDAY_LABELS[data.settings.weekStartDay]}曜始まり）。</p>
+                <div className="segmented">
+                  <button type="button" className={aiKind === "week" ? "active" : ""} onClick={() => { setAiKind("week"); setAiOffset(0); }}>週</button>
+                  <button type="button" className={aiKind === "month" ? "active" : ""} onClick={() => { setAiKind("month"); setAiOffset(0); }}>月</button>
+                </div>
+                <div className="period-nav">
+                  <button type="button" className="icon-btn" aria-label="前の期間" title="前の期間" onClick={() => setAiOffset((value) => value + 1)}>
+                    <Icon name="chevron-left" />
+                  </button>
+                  <span className="period-label">{aiPeriod.label}</span>
+                  <button type="button" className="icon-btn" aria-label="次の期間" title="次の期間" disabled={aiOffset === 0} onClick={() => setAiOffset((value) => Math.max(0, value - 1))}>
+                    <Icon name="chevron-right" />
+                  </button>
+                </div>
+                <button type="button" className="primary-button" onClick={exportAiMarkdown}>この期間を書き出す</button>
+              </div>
+            </section>
+
+            <section className="list-section">
+              <h2 className="section-title">週の区切り</h2>
+              <div className="card pad">
                 <label>
-                  週の開始曜日
+                  週の始まりの曜日
                   <select
                     value={data.settings.weekStartDay}
                     onChange={(event) => setData((current) => ({ ...current, settings: { ...current.settings, weekStartDay: Number(event.target.value) as Weekday } }))}
@@ -1275,13 +1273,74 @@ export default function App() {
         )}
       </main>
 
-      <nav className="bottom-nav">
+      {/* 記録直後などのお知らせ。繰り返し在庫の「楽しんだ」は、ここから押し間違いを取り消せる */}
+      {message && (
+        <div className={`toast ${message.type}`} role="status">
+          <span className="toast-text">{message.text}</span>
+          {message.undoId && (
+            <button type="button" className="toast-btn" onClick={() => undoCompletion(message.undoId!)}>取り消す</button>
+          )}
+          <button type="button" className="toast-btn close" aria-label="閉じる" onClick={() => setMessage(null)}>
+            <Icon name="x" size={16} />
+          </button>
+        </div>
+      )}
+
+      <nav className="bottom-tabs" aria-label="画面切り替え">
         {tabLabels.map((tab) => (
-          <button key={tab.key} type="button" className={activeTab === tab.key ? "active" : ""} onClick={() => setActiveTab(tab.key)}>
-            {tab.label}
+          <button
+            key={tab.key}
+            type="button"
+            aria-current={activeTab === tab.key ? "page" : undefined}
+            className={activeTab === tab.key ? "tab active" : "tab"}
+            onClick={() => setActiveTab(tab.key)}
+          >
+            <span className="tab-icon">
+              <Icon name={tab.icon} size={22} />
+            </span>
+            <span>{tab.label}</span>
           </button>
         ))}
       </nav>
+
+      {/* 項目を押すと出る「これまでの記録」。過去の記録の取り消しはここから */}
+      {historyItem && (
+        <div className="dialog-backdrop sheet-backdrop" onClick={() => setHistoryItemId(null)}>
+          <div className="sheet" role="dialog" aria-modal="true" aria-label={`${historyItem.title}の記録`} onClick={(event) => event.stopPropagation()}>
+            <div className="sheet-head">
+              <h3>{historyItem.title}</h3>
+              <button type="button" className="icon-btn" aria-label="閉じる" title="閉じる" onClick={() => setHistoryItemId(null)}>
+                <Icon name="x" />
+              </button>
+            </div>
+            {historyList.length === 0 ? (
+              <p className="empty-text">記録はこれから</p>
+            ) : (
+              <>
+                <p className="small-note">これまでの記録（新しい順・最大30件）。押し間違いは「取り消す」で戻せます。</p>
+                <div className="list-rows inset">
+                  {historyList.map((completion) => {
+                    const details = [
+                      completion.titleSnapshot !== historyItem.title ? completion.titleSnapshot : "",
+                      completion.note,
+                      completion.count ? `数量${completion.count}` : "",
+                    ].filter(Boolean);
+                    return (
+                      <div key={completion.id} className="row">
+                        <div className="row-main static">
+                          <span className="row-title">{formatDateWithWeekday(doneDateOf(completion))}</span>
+                          {details.length > 0 && <span className="row-sub">{details.join("・")}</span>}
+                        </div>
+                        <button type="button" className="ghost-btn" onClick={() => setUndoTargetId(completion.id)}>取り消す</button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* 項目の新規・編集モーダル（v3.1で常設フォームから移行。閉じても設定リストのスクロール位置が保たれる） */}
       {draft && (
@@ -1537,7 +1596,7 @@ export default function App() {
       {importPreview && (
         <div className="dialog-backdrop">
           <div className="dialog append-import-dialog">
-            <h3>追加インポートのプレビュー</h3>
+            <h3>追加する前の確認</h3>
             <p>{importPreview.sourceLabel}</p>
             <div className="import-preview-list">
               {importPreview.counts.map((count) => (
@@ -1546,7 +1605,7 @@ export default function App() {
                   <dl>
                     <div><dt>読み込み</dt><dd>{count.loaded}</dd></div>
                     <div><dt>追加</dt><dd>{count.added}</dd></div>
-                    <div><dt>スキップ（重複）</dt><dd>{count.skipped}</dd></div>
+                    <div><dt>すでにある</dt><dd>{count.skipped}</dd></div>
                   </dl>
                 </div>
               ))}

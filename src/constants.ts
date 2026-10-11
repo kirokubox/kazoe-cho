@@ -7,6 +7,8 @@ export const BACKUP_NOTICE_KEY = "yuki-kazoe-cho-v3-backup-notice";
 // 前回タブのカテゴリ・グループ折りたたみの開閉状態（v3.4）。UI状態でありデータではないため、
 // JSONエクスポート／インポートの対象には含めない
 export const FOLD_STATE_KEY = "yuki-kazoe-cho-fold-state";
+// 初回だけ見せる説明のうち、閉じたものの一覧
+export const HINTS_DISMISSED_KEY = "yuki-kazoe-cho-hints-dismissed";
 
 export const KINDS: Kind[] = ["楽しみ", "習慣", "振り返り", "作業"];
 export const WEEKDAY_LABELS = ["日", "月", "火", "水", "木", "金", "土"];
