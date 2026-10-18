@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { ACTIVE_VIEW_KEY, BACKUP_NOTICE_KEY, HINTS_DISMISSED_KEY, NEW_CATEGORY_VALUE, NEW_GROUP_VALUE, NO_GROUP_VALUE, STORAGE_KEY, WEEKDAY_LABELS } from "./constants";
+import { ACTIVE_VIEW_KEY, APP_VERSION, BACKUP_NOTICE_KEY, HINTS_DISMISSED_KEY, NEW_CATEGORY_VALUE, NEW_GROUP_VALUE, NO_GROUP_VALUE, STORAGE_KEY, WEEKDAY_LABELS } from "./constants";
 import { addDaysKey, dateKeyFromDate, diffDays, formatDateWithWeekday, formatShortDate, genId, isDeepNightHour, nowLocalStamp, periodOf, type PeriodKind } from "./dateUtils";
 import { aiMarkdownFileName, buildAiPeriodMarkdown, buildMarkdownExport, downloadTextFile } from "./exporters";
 import { buildStatCategories, doneDateOf, inventoryDates, isDeletedItem, isInventoryItem, isLiveItem, isRemainingDiscarded, isRepeatStockItem, isSingleStockItem, itemStatusLabel, latestCompletionAmong, recentCompletionsOf } from "./itemLogic";
@@ -1297,6 +1297,13 @@ export default function App() {
                     ))}
                   </select>
                 </label>
+              </div>
+            </section>
+
+            <section className="list-section">
+              <h2 className="section-title">このアプリについて</h2>
+              <div className="card pad">
+                <p>バージョン {APP_VERSION}</p>
               </div>
             </section>
           </>
