@@ -28,6 +28,11 @@ export function isDeletedItem(item: Item) {
   return item.deletedAt !== null;
 }
 
+// 削除した項目の残件を、楽しんだ記録を付けずに在庫から消したか
+export function isRemainingDiscarded(item: Item) {
+  return item.deletedAt !== null && item.remainingDiscardedAt !== null;
+}
+
 // 停止日時。停止中（isActive=false）で stoppedAt が無い旧データは updatedAt を停止日とみなす
 export function stoppedAtOf(item: Item): string | null {
   if (item.isActive) return null;
@@ -68,6 +73,7 @@ export function matchesRepeatRule(item: Item, date: Date) {
 // 在庫の対象日：起点日から今日（暦日）まで全部を数え、完了済みを除く。停止・削除済みなら停止日／削除日で打ち切る。
 // 「何号から溜まっているか」を一望するのが価値なので、直近N件への省略はしない。
 export function inventoryDates(item: Item, completedKeys: Set<string>, todayLife: string) {
+  if (isRemainingDiscarded(item)) return [];
   const startKey = item.inventoryStartDate ?? item.createdAt.slice(0, 10);
   const floorKey = addDaysKey(todayLife, -MAX_INVENTORY_LOOKBACK_DAYS);
   let cursor = startKey < floorKey ? floorKey : startKey;

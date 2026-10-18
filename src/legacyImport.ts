@@ -41,6 +41,7 @@ export function convertOldBackup(raw: Record<string, unknown>): { items: Item[];
       isActive,
       stoppedAt: isActive ? null : updatedAt,
       deletedAt: null,
+      remainingDiscardedAt: null,
       inventoryStartDate: isStock && typeof task.inventoryStartDate === "string" ? task.inventoryStartDate : undefined,
       memo: typeof task.memo === "string" ? task.memo : "",
       createdAt: typeof task.createdAt === "string" ? task.createdAt : nowLocalStamp(),

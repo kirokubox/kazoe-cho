@@ -20,6 +20,9 @@ export type Item = {
   // 削除した日時（ソフト削除。null＝削除していない）。削除後は新しい対象日を増やさず、未消化の残件は完了まで在庫に出る。
   // 設定の項目一覧・前回タブ・項目編集の対象には出さない。完了ログは保持
   deletedAt: string | null;
+  // 削除した項目の未消化の残件（対象日・積み）を、楽しんだ記録を付けずに在庫から消した日時（null＝消していない）。
+  // 入っていれば残件を在庫に出さない。積みのデータそのものは消さずに残す（バックアップ・集計には影響しない）
+  remainingDiscardedAt: string | null;
   inventoryStartDate?: string;
   memo: string;
   createdAt: string;

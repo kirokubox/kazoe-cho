@@ -52,6 +52,7 @@ function weeklyItem(patch: Partial<Item> = {}): Item {
     isActive: true,
     stoppedAt: null,
     deletedAt: null,
+    remainingDiscardedAt: null,
     inventoryStartDate: "2026-09-07",
     memo: "",
     createdAt: "2026-09-01T10:00:00",
@@ -76,6 +77,15 @@ test("削除日で対象日の生成が打ち切られる", () =>
     inventoryDates(weeklyItem({ deletedAt: "2026-09-15T09:00:00" }), new Set(), TODAY),
     ["2026-09-07", "2026-09-14"],
   ));
+
+test("削除するとき残りも消したら、対象日は出ない（楽しんだ記録は付かない）", () =>
+  assert.deepEqual(
+    inventoryDates(weeklyItem({ deletedAt: "2026-09-15T09:00:00", remainingDiscardedAt: "2026-09-15T09:00:00" }), new Set(), TODAY),
+    [],
+  ));
+
+test("削除していない項目に残った remainingDiscardedAt は効かない", () =>
+  assert.equal(inventoryDates(weeklyItem({ remainingDiscardedAt: "2026-09-15T09:00:00" }), new Set(), TODAY).length, 5));
 
 test("停止中で stoppedAt が無い既存データは updatedAt を停止日とみなす", () =>
   assert.deepEqual(

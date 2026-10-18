@@ -58,6 +58,8 @@ export function migrateItem(value: unknown, remapCategory: boolean): Item | null
   // ここで書き込む。一度入れば以後は保存値が使われる（のちの編集で updatedAt が動いても停止日は動かない）＝冪等
   const stoppedAt = item.isActive ? null : typeof item.stoppedAt === "string" && item.stoppedAt !== "" ? item.stoppedAt : item.updatedAt;
   const deletedAt = typeof item.deletedAt === "string" && item.deletedAt !== "" ? item.deletedAt : null;
+  const remainingDiscardedAt =
+    deletedAt !== null && typeof item.remainingDiscardedAt === "string" && item.remainingDiscardedAt !== "" ? item.remainingDiscardedAt : null;
 
   return {
     id: item.id,
@@ -71,6 +73,7 @@ export function migrateItem(value: unknown, remapCategory: boolean): Item | null
     isActive: item.isActive,
     stoppedAt,
     deletedAt,
+    remainingDiscardedAt,
     inventoryStartDate,
     memo: item.memo,
     createdAt: item.createdAt,

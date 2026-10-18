@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { ACTIVE_VIEW_KEY, BACKUP_NOTICE_KEY, HINTS_DISMISSED_KEY, NEW_CATEGORY_VALUE, NEW_GROUP_VALUE, NO_GROUP_VALUE, STORAGE_KEY, WEEKDAY_LABELS } from "./constants";
 import { addDaysKey, dateKeyFromDate, diffDays, formatDateWithWeekday, formatShortDate, genId, isDeepNightHour, nowLocalStamp, periodOf, type PeriodKind } from "./dateUtils";
 import { aiMarkdownFileName, buildAiPeriodMarkdown, buildMarkdownExport, downloadTextFile } from "./exporters";
-import { buildStatCategories, doneDateOf, inventoryDates, isDeletedItem, isInventoryItem, isLiveItem, isRepeatStockItem, isSingleStockItem, itemStatusLabel, latestCompletionAmong, recentCompletionsOf } from "./itemLogic";
+import { buildStatCategories, doneDateOf, inventoryDates, isDeletedItem, isInventoryItem, isLiveItem, isRemainingDiscarded, isRepeatStockItem, isSingleStockItem, itemStatusLabel, latestCompletionAmong, recentCompletionsOf } from "./itemLogic";
 import { Icon, type IconName } from "./Icon";
 import { convertOldBackup } from "./legacyImport";
 import { RecordButton } from "./RecordButton";
@@ -51,6 +51,8 @@ export default function App() {
   const [dismissedHints, setDismissedHints] = useState<Set<string>>(loadDismissedHints);
   // 項目を押すと出る「これまでの記録」
   const [historyItemId, setHistoryItemId] = useState<string | null>(null);
+  // 削除済み項目の「残りを在庫から消す」の確認中か
+  const [discardConfirm, setDiscardConfirm] = useState(false);
 
   const [backupNoticeVisible, setBackupNoticeVisible] = useState(() => localStorage.getItem(BACKUP_NOTICE_KEY) === "pending");
 
@@ -125,7 +127,9 @@ export default function App() {
         ? {
             type: "single",
             item,
-            entries: data.stockEntries.filter((stock) => stock.itemId === item.id).sort((a, b) => a.addedAt.localeCompare(b.addedAt)),
+            entries: isRemainingDiscarded(item)
+              ? []
+              : data.stockEntries.filter((stock) => stock.itemId === item.id).sort((a, b) => a.addedAt.localeCompare(b.addedAt)),
           }
         : { type: "repeat", item, dates: inventoryDates(item, completedKeys, todayLife) };
       if (!isLiveItem(item) && (entry.type === "repeat" ? entry.dates.length === 0 : entry.entries.length === 0)) continue;
@@ -552,6 +556,7 @@ export default function App() {
         isActive: draft.isActive,
         stoppedAt: draft.isActive ? null : stamp,
         deletedAt: null,
+        remainingDiscardedAt: null,
         inventoryStartDate,
         memo: draft.memo.trim(),
         createdAt: stamp,
@@ -596,16 +601,34 @@ export default function App() {
     setBackupNoticeVisible(false);
   }
 
-  function deleteItem(itemId: string) {
-    // ソフト削除：deletedAt を入れるだけで、項目も未消化の残件（積み・対象日）も消さない。
-    // 以後は新しい対象日を増やさず、残件は在庫タブで完了まで出る（残件0で自然に消える）。完了ログと集計も残る
+  function deleteItem(itemId: string, discardRemaining: boolean) {
+    // ソフト削除：deletedAt を入れるだけで、項目も完了ログも消さない。以後は新しい対象日を増やさない。
+    // 残件（未消化の積み・対象日）は、残すなら在庫タブで完了まで出る（残件0で自然に消える）。
+    // 消すなら remainingDiscardedAt を入れて在庫に出さない（楽しんでいない分を「楽しんだ」で消さなくて済むように）
     const stamp = nowLocalStamp();
     setData((current) => ({
       ...current,
-      items: current.items.map((item) => (item.id === itemId ? { ...item, deletedAt: stamp, updatedAt: stamp } : item)),
+      items: current.items.map((item) =>
+        item.id === itemId ? { ...item, deletedAt: stamp, remainingDiscardedAt: discardRemaining ? stamp : null, updatedAt: stamp } : item,
+      ),
     }));
     setDeleteTargetId(null);
-    setMessage({ type: "success", text: "項目を削除しました（残りは在庫に出ます。記録は残ります）" });
+    setMessage({
+      type: "success",
+      text: discardRemaining ? "項目を削除しました（残りも消しました。記録は残ります）" : "項目を削除しました（残りは在庫に出ます。記録は残ります）",
+    });
+  }
+
+  // すでに削除した項目の残件を、あとから在庫から消す
+  function discardRemaining(itemId: string) {
+    const stamp = nowLocalStamp();
+    setData((current) => ({
+      ...current,
+      items: current.items.map((item) => (item.id === itemId && item.deletedAt !== null ? { ...item, remainingDiscardedAt: stamp, updatedAt: stamp } : item)),
+    }));
+    setDiscardConfirm(false);
+    setHistoryItemId(null);
+    setMessage({ type: "success", text: "残りを在庫から消しました（記録は残ります）" });
   }
 
   // ----------------------------- 入出力 -----------------------------
@@ -763,6 +786,13 @@ export default function App() {
   // 項目を押すと出る「これまでの記録」。過去の記録の取り消しはここから行う
   const historyItem = historyItemId ? data.items.find((item) => item.id === historyItemId) ?? null : null;
   const historyList = historyItem ? recentCompletionsOf(data.completions, historyItem.id, 30) : [];
+  // 削除済みで、まだ在庫に出ている残件の数（あとから在庫から消せる）
+  const historyRemaining =
+    historyItem && isDeletedItem(historyItem) && !isRemainingDiscarded(historyItem) && isInventoryItem(historyItem)
+      ? isSingleStockItem(historyItem)
+        ? data.stockEntries.filter((stock) => stock.itemId === historyItem.id).length
+        : inventoryDates(historyItem, completedKeys, todayLife).length
+      : 0;
 
   return (
     <div className="app-shell">
@@ -1305,14 +1335,31 @@ export default function App() {
 
       {/* 項目を押すと出る「これまでの記録」。過去の記録の取り消しはここから */}
       {historyItem && (
-        <div className="dialog-backdrop sheet-backdrop" onClick={() => setHistoryItemId(null)}>
+        <div className="dialog-backdrop sheet-backdrop" onClick={() => { setHistoryItemId(null); setDiscardConfirm(false); }}>
           <div className="sheet" role="dialog" aria-modal="true" aria-label={`${historyItem.title}の記録`} onClick={(event) => event.stopPropagation()}>
             <div className="sheet-head">
               <h3>{historyItem.title}</h3>
-              <button type="button" className="icon-btn" aria-label="閉じる" title="閉じる" onClick={() => setHistoryItemId(null)}>
+              <button type="button" className="icon-btn" aria-label="閉じる" title="閉じる" onClick={() => { setHistoryItemId(null); setDiscardConfirm(false); }}>
                 <Icon name="x" />
               </button>
             </div>
+            {historyRemaining > 0 && (
+              <div className="discard-box">
+                <p className="small-note">
+                  {discardConfirm
+                    ? `楽しんだ記録は付けずに、残り ${historyRemaining}件 を在庫から消します。これまでの記録は残ります。`
+                    : `削除済みの項目です。在庫に残り ${historyRemaining}件 があります。`}
+                </p>
+                {discardConfirm ? (
+                  <div className="button-row">
+                    <button type="button" className="danger-button" onClick={() => discardRemaining(historyItem.id)}>消す</button>
+                    <button type="button" onClick={() => setDiscardConfirm(false)}>やめる</button>
+                  </div>
+                ) : (
+                  <button type="button" className="ghost-btn" onClick={() => setDiscardConfirm(true)}>残りを在庫から消す</button>
+                )}
+              </div>
+            )}
             {historyList.length === 0 ? (
               <p className="empty-text">記録はこれから</p>
             ) : (
@@ -1569,10 +1616,11 @@ export default function App() {
             <div className="dialog">
               <h3>「{item?.title ?? "この項目"}」を削除します</h3>
               <p>これ以降、新しい対象日や積みは増えません。設定の項目一覧と前回タブからも消えます。</p>
-              <p>まだ消化していない分{stockCount > 0 ? `（積んだもの ${stockCount}件 を含む）` : ""}は消えず、完了するまで在庫タブに「削除済み」として出ます。</p>
-              <p>完了ログ {logCount}件 は残ります（集計にも出ます）。</p>
-              <div className="button-row dialog-actions">
-                <button type="button" className="danger-button" onClick={() => deleteItem(deleteTargetId)}>削除する</button>
+              <p>まだ消化していない分{stockCount > 0 ? `（積んだもの ${stockCount}件 を含む）` : ""}をどうするか選んでください。残すと、完了するまで在庫タブに「削除済み」として出ます。</p>
+              <p>完了ログ {logCount}件 は、どちらでも残ります（集計にも出ます）。</p>
+              <div className="button-row dialog-actions stacked">
+                <button type="button" className="danger-button" onClick={() => deleteItem(deleteTargetId, true)}>残りも消して削除</button>
+                <button type="button" onClick={() => deleteItem(deleteTargetId, false)}>残りは在庫に残して削除</button>
                 <button type="button" onClick={() => setDeleteTargetId(null)}>やめる</button>
               </div>
             </div>

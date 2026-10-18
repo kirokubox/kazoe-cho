@@ -1041,3 +1041,31 @@ button.row-main:active {
     padding: var(--kb-space-4);
   }
 }
+
+/* 削除済み項目の「残りを在庫から消す」 */
+.discard-box {
+  display: grid;
+  gap: var(--kb-space-2);
+  margin-bottom: var(--kb-space-3);
+  padding: var(--kb-space-3);
+  border-radius: var(--kb-radius-m);
+  background: var(--kb-surface-2);
+}
+
+.discard-box .small-note {
+  margin: 0;
+}
+
+.discard-box .ghost-btn {
+  justify-self: start;
+}
+
+/* 選択肢の文が長いダイアログは、ボタンを縦に並べる（削除時の「残りも消す／残す」） */
+.dialog-actions.stacked {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.dialog-actions.stacked button {
+  flex: none;
+}

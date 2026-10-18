@@ -47,3 +47,10 @@ test("v1形式（kindあり・stoppedAtなし）のJSONも通り、削除済み�
   assert.equal(data.items[0].deletedAt, null);
   assert.equal(data.settings.categories.includes("削除済みカテゴリ"), false);
 });
+
+test("remainingDiscardedAt：旧データは null、削除済みなら保持、未削除なら null に直す", () => {
+  assert.equal(migrateItem({ ...baseItem }, false)!.remainingDiscardedAt, null);
+  const deleted = { ...baseItem, deletedAt: "2026-10-18T09:00:00", remainingDiscardedAt: "2026-10-18T09:00:00" };
+  assert.equal(migrateItem(deleted, false)!.remainingDiscardedAt, "2026-10-18T09:00:00");
+  assert.equal(migrateItem({ ...baseItem, remainingDiscardedAt: "2026-10-18T09:00:00" }, false)!.remainingDiscardedAt, null);
+});
