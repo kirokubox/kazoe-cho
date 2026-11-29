@@ -1,6 +1,6 @@
 import type { AppData, Kind, Settings } from "./types.js";
 
-export const APP_VERSION = "0.2.0";
+export const APP_VERSION = "0.2.1";
 export const STORAGE_KEY = "yuki-kazoe-cho-data";
 export const ACTIVE_VIEW_KEY = "yuki-kazoe-cho-active-view";
 // v2→v3移行の直後に一度だけ「バックアップ推奨」の導線を出すためのフラグ

@@ -1304,6 +1304,7 @@ export default function App() {
               <h2 className="section-title">このアプリについて</h2>
               <div className="card pad">
                 <p>バージョン {APP_VERSION}</p>
+                <p>アクセス数を数えるため、Cloudflare Web Analytics を使っています。Cookieは使わず、入力したデータは送りません。</p>
               </div>
             </section>
           </>
